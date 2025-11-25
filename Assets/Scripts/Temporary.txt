@@ -1,0 +1,707 @@
+using System.Collections.Generic;
+using UnityEngine;
+using System;
+using JetBrains.Annotations;
+
+[Serializable]
+public class LSystemRule
+{
+    public char predecessor;
+    public string successor;
+    public float probability = 0.08f;
+    
+    public LSystemRule(char pred, string succ, float prob = 1.0f)
+    {
+        predecessor = pred;
+        successor = succ;
+        probability = prob;
+    }
+}
+
+// [Serializable]
+// public class GrowthParameters
+// {
+//     [Range(0f, 1f)] public float lightLux = 1.0f;
+//     [Range(0f, 35f)] public float temperature = 30f;
+//     public float humidityRh;
+//     public float airPressure;
+//     public float vpd;
+//     public float dewPoint;
+//     public float co2;
+// }
+
+public class BokChoy : MonoBehaviour
+{
+    [Header("L-System Configuration")]
+    public string axiom = "S T T";
+    public int maxIterations;
+    public int currentIteration = 0;
+
+
+    // [Header("Growth Parameters")]
+    // public GrowthParameters growthParams = new GrowthParameters();
+    // public int maxLeaves = 6;
+    // public float leafScale = 1.0f;
+    public float scaleFactor { get; set; } = 0.04f;
+
+    private float baseTemperature = 13.5f;
+
+
+    [Header("Part Prefabs")]
+    public GameObject leafPrefab;
+    public GameObject crownPrefab;
+    public GameObject cotyledonPrefab;
+    public SkinnedMeshRenderer crownSMR = new SkinnedMeshRenderer();
+
+
+    [Header("Lists")]
+    [SerializeField] private List<GameObject> cotyledons = new List<GameObject>();
+    [SerializeField] private List<GameObject> leaves = new List<GameObject>();
+    GameObject crownObject;
+    BokChoyLeaf firstLeaf;
+    [SerializeField] private List<int> spawnedLeafIndices = new List<int>();
+    [SerializeField] private List<int> spawnedCotyledonIndices = new List<int>();
+    private List<LSystemRule> rules = new List<LSystemRule>();
+
+    [Header("States")]
+    private bool crownSpawned = false;
+    public bool crownGrowing = true;
+    float simulatedProgress;
+
+    [Header("Crown Geometry")]
+    public float firstLeafHeight = 0f;
+    public float height = 0f;
+    public Vector3 bottom = Vector2.zero;
+    public Vector3 top = Vector3.zero;
+    private Mesh bakedMesh;
+    private float approxRadius = 0f;
+    float growthTime = 1f;
+
+    [Header("Pipeline")]
+    // public bool stop = false;
+    public DateTime plantedTime;
+    public float daysPassed = 0f;
+    private float rotation_offset_origin;
+
+    public void Initialize(DateTime plantedTime)
+    {
+        this.plantedTime = plantedTime;
+
+        offsetTicks = Mathf.FloorToInt((float)(DateTime.Now - plantedTime).TotalSeconds);
+        if (offsetTicks > 10) offsetTicks = 0;
+
+        bakedMesh = new Mesh();
+
+        rotation_offset_origin = UnityEngine.Random.Range(-150f, 150f);
+
+
+        InitializeRules();
+        InterpretAndInstantiate(axiom);
+
+        // InvokeRepeating(nameof(tick), 1f, 1f);
+        // originalHeight = this.transform.position.y;
+    }
+
+    // public void Start()
+    // {
+        // plantedTime += DateTime.Now - delayTime;
+    // }
+
+    void InitializeRules()
+    {
+        //growthDurationSeconds = growthDays * 24f * 60f * 60f;
+        rules.Clear();
+
+        //Environmental factor for growth rate
+        float envFactor = 1f;
+        rules = new()
+        {
+            new ('S', currentIteration < maxIterations
+                    ? $"S L({currentIteration},{envFactor:F2})" : "S",
+                Mathf.Clamp01(envFactor)),
+            new ('L', "L", 1f),
+            new ('T', "T", 1f)
+        };
+    }
+    public void GrowStep()
+    {
+
+        currentIteration++;
+        axiom = ApplyRules(axiom);
+        InterpretAndInstantiate(axiom);
+    }
+
+    string ApplyRules(string input)
+    {
+        string result = "";
+
+        for (int i = 0; i < input.Length; i++)
+        {
+            char current = input[i];
+            bool ruleApplied = false;
+
+            foreach (var rule in rules)
+            {
+                if (rule.predecessor == current && UnityEngine.Random.value < rule.probability)
+                {
+                    result += rule.successor;
+                    ruleApplied = true;
+                    break;
+                }
+            }
+
+            if (!ruleApplied)
+            {
+                result += current;
+            }
+        }
+        return result;
+    }
+
+    void InterpretAndInstantiate(string axiom, bool reset = false)
+    {
+        if (reset)
+        {
+            spawnedLeafIndices.Clear();
+            spawnedCotyledonIndices.Clear();
+        }
+
+        int leafIndex = 0;
+        int cotyledonIndex = 0;
+
+
+        foreach (char symbol in axiom)
+        {
+            switch (symbol)
+            {
+                case 'T':
+                    if (!spawnedCotyledonIndices.Contains(cotyledonIndex))
+                    {
+                        CreateCotyledon(cotyledonIndex, rotation_offset_origin);
+                        spawnedCotyledonIndices.Add(cotyledonIndex);
+                    }
+                    cotyledonIndex++;
+                    break;
+                case 'L':
+                    if (!spawnedLeafIndices.Contains(leafIndex))
+                    {
+                        if (leafIndex == 0)
+                        {
+                            firstLeaf = CreateLeaf(leafIndex);
+                            firstLeaf.plantTargetGrowthPercentage = 0.8f;
+                        }
+                        else
+                            CreateLeaf(leafIndex);
+                        spawnedLeafIndices.Add(leafIndex);
+                    }
+                    leafIndex++;
+                    break;
+                case 'S':
+                    if (!crownSpawned)
+                    {
+                        CreateCrown();
+                    }
+                    break;
+            }
+        }
+    }
+
+    void CreateCotyledon(int cotyledonIndex, float rotation_offset)
+    {
+        if (!cotyledonPrefab) return;
+        Vector3 pos = new Vector3(transform.position.x, top.y / 7, transform.position.z);
+        // Quaternion rot = Quaternion.Euler(0f, cotyledonIndex * 180f, -30f);
+        Quaternion rot = Quaternion.Euler(0f, rotation_offset + cotyledonIndex * 180f, 0f);
+
+        Vector3 finalScale = Vector3.one * 0.001f;
+        GameObject obj = SpawnPart(cotyledonPrefab, pos, rot, finalScale);
+
+        BokChoyCotyledon cotyledon = obj.GetComponent<BokChoyCotyledon>();
+        cotyledon.scaleFactor = scaleFactor;
+        cotyledon.Initialize(gameObject.GetComponent<BokChoy>(), (int)growthTime, simulatedProgress);
+        cotyledon.Index = cotyledonIndex;
+        // Debug.Log($"Offset {rotation_offset}");
+        cotyledon.rotation_offset_origin = rotation_offset;
+        cotyledons.Add(obj);
+    }
+    BokChoyLeaf CreateLeaf(int leafIndex)
+    {
+        const float goldenAngleDeg = 137.508f;
+        float angleDeg = leafIndex * goldenAngleDeg;
+        float angleRad = angleDeg * Mathf.Deg2Rad;
+
+        float leafSpacing = 0.008f;
+
+
+        bakedMesh.Clear();
+        crownSMR.BakeMesh(bakedMesh);
+
+        float yOffset = leafIndex * height / maxIterations;
+        float radius;
+
+        radius = GetRadiusOfClosestPoint(new Vector3(
+        transform.position.x + Mathf.Cos(angleRad),
+        bottom.y + yOffset,
+        transform.position.z + Mathf.Sin(angleRad)
+        ));
+        // Debug.Log($"RADIUS {radius}");
+        float ypos;
+
+        if (leafIndex == 0)
+        {
+            ypos = top.y;
+            // Debug.Log($"TOP: {top}");
+            firstLeafHeight = ypos;
+        }
+        else
+            ypos = firstLeafHeight + (float)leafIndex * leafSpacing;
+
+        float offset = UnityEngine.Random.Range(-10f, 10f);
+
+        // Vector3 pos = transform.position +
+        //             new Vector3(Mathf.Cos(offset + angleRad) * radius,
+        //                         ypos,
+        //                         Mathf.Sin(offset + angleRad) * radius);
+
+        // Quaternion rot = Quaternion.Euler(0f, offset + angleDeg + 85f * leafIndex, -18f);
+
+        Vector3 finalScale = Vector3.one * 0.001f;
+        // GameObject obj = SpawnPart(leafPrefab, pos, rot, finalScale);
+        GameObject leafObject = SpawnPart(leafPrefab, new Vector3(transform.position.x + Mathf.Cos(angleRad) * radius, ypos, transform.position.z + Mathf.Sin(angleRad) * radius), Quaternion.Euler(0f, angleDeg + 85f * leafIndex, -18f), finalScale);
+        leafObject.transform.position = transform.position;
+        // Debug.Log($"HEIGHT: {ypos}");
+        BokChoyLeaf leaf = leafObject.GetComponent<BokChoyLeaf>();
+        leaf.scaleFactor = scaleFactor;
+        leaf.Initialize(gameObject.GetComponent<BokChoy>(), (int)growthTime, simulatedProgress);
+        leaf.rotation_offset_leaf = offset;
+        leaf.angleRad = angleRad;
+        leaf.Index = leafIndex;
+        // leaf.sproutedTime = DateTime.Now;
+        // leaf.originalHeight = ypos;
+        leaf.heightPercentage = 1.0f;
+        leaves.Add(leafObject);
+        return leaf;
+    }
+
+    void CreateCrown()
+    {
+        Vector3 finalScale = Vector3.one * 0.001f;
+        crownObject = SpawnPart(crownPrefab, transform.position, transform.rotation, finalScale);
+        crownObject.transform.position = transform.position;
+        BokChoyCrown crown = crownObject.GetComponent<BokChoyCrown>();
+        crown.scaleFactor = scaleFactor;
+        crown.Initialize(gameObject.GetComponent<BokChoy>(), (int)growthTime, simulatedProgress);
+        crownSpawned = true;
+
+        crownSMR = crownObject.GetComponentInChildren<SkinnedMeshRenderer>();
+        calculateBounds();
+    }
+
+    GameObject SpawnPart(GameObject prefab, Vector3 pos, Quaternion rot, Vector3 finalScale)
+    {
+        if (!prefab) return null;
+        var go = Instantiate(prefab, pos, rot, transform);
+        go.transform.localScale = finalScale;
+
+        return go;
+    }
+
+    public float GetRadiusOfClosestPoint(Vector3 point)
+    {
+        bakedMesh.Clear();
+        crownSMR.BakeMesh(bakedMesh);
+
+        Vector3[] vertices = bakedMesh.vertices;
+        List<Vector3> worldVertices = new List<Vector3>(vertices.Length);
+        foreach (var v in vertices)
+            worldVertices.Add(crownSMR.transform.TransformPoint(v));
+
+        Vector3 returnValue = Vector3.zero;
+        foreach (Vector3 worldPoint in worldVertices)
+        {
+            if (Vector3.Distance(worldPoint, point) < Vector3.Distance(returnValue, point) && worldPoint.y > point.y || returnValue == Vector3.zero)
+                returnValue = worldPoint;
+        }
+
+        Vector3 localPoint = crownSMR.transform.InverseTransformPoint(returnValue);
+        float radius = Mathf.Sqrt(Mathf.Pow(localPoint.x, 2) + Mathf.Pow(localPoint.z, 2));
+        return radius;
+    }
+
+
+    void calculateBounds()
+    {
+        if (crownSMR == null) return;
+
+        bakedMesh.Clear();
+        crownSMR.BakeMesh(bakedMesh);
+        Vector3[] vertices = bakedMesh.vertices;
+
+        Vector3 highest = Vector3.negativeInfinity;
+        Vector3 lowest = Vector3.positiveInfinity;
+        foreach (var v in vertices)
+        {
+            Vector3 worldV = v + crownSMR.transform.position;
+
+            if (worldV.y > highest.y)
+                highest = worldV;
+
+            if (worldV.y < lowest.y)
+                lowest = worldV;
+        }
+        Vector3 center = crownSMR.bounds.center;
+        top = new Vector3(center.x, highest.y, center.z);
+        if (bottom == Vector3.zero)
+            bottom = new Vector3(center.x, lowest.y, center.z);
+
+        approxRadius = Vector3.Distance(bottom, lowest);
+
+        height = highest.y - lowest.y;
+        // Debug.Log($"TOP: {top}");
+    }
+
+    // public static float RoundDownToStep(double value, float speed, float growthTime)
+    // {
+    //     // Compute the step size
+    //     double step = speed / (growthTime * 60f);
+
+    //     // Round down the float to the nearest multiple of step
+    //     double rounded = Math.Floor(value / step) * step;
+
+    //     return (float)rounded;
+    // }
+
+    // public DateTime GetTickDateTime(float tickNumber, float speed)
+    // {
+    //     double simulatedSeconds = tickNumber * speed;
+    //     return plantedTime.AddSeconds(simulatedSeconds);
+    // }
+
+    // void FixSimulatedTick(float realTimeProgress, float speed, float growthTime)
+    // {
+
+    //     simulatedTicks = Mathf.FloorToInt(realTimeProgress * growthTime / speed);
+
+    //     float newDaysPassed = Mathf.FloorToInt((float)(DateTime.Now - IOTData.Instance.PlantedTime).TotalSeconds);
+
+    //     if (newDaysPassed > 30)
+    //         newDaysPassed = 30;
+
+    //     float averageDailyGDD = accumulatedGDD / daysPassed;
+    //     if (averageDailyGDD > 0)
+    //         accumulatedGDD += averageDailyGDD * (newDaysPassed - daysPassed);
+    //     else
+    //     {
+    //         float dailyGDD = Mathf.Max(0f, (IOTData.Instance.Temperature - baseTemperature) * speed);
+    //         accumulatedGDD += dailyGDD * (newDaysPassed - daysPassed);
+    //     }
+
+    //     daysPassed = newDaysPassed;
+    // }
+
+    // double GetGrowthProgress(double speed = 1.0f)
+    // {
+    //     TimeSpan elapsed = DateTime.Now - plantedTime;
+    //     return Math.Clamp(elapsed.TotalSeconds * speed / (double)(growthTime * 60f), 0.0, 1.0);
+    // }
+
+    // Color GetLeafColour()
+    // {
+    //     Color colour = new Color(
+    //         UnityEngine.Random.Range(0.2f, 0.5f),
+    //         UnityEngine.Random.Range(0.2f, 0.5f),
+    //         UnityEngine.Random.Range(0.2f, 0.5f),
+    //         1f
+    //     );
+
+    //     return colour;
+    // }
+    int offsetTicks;
+    int simulatedTicks = 0;
+    int realTick = 0;
+    float realProgress = 0f;
+    int totalTicksForAllLeaves = 0;
+    double speed;
+    float initialLeafGDD = 4 / 0.051f;
+    public void tick()
+    {
+        Debug.Log($"Day {GetDaysPassed()}");
+        // double speed;
+        float growthDurationSeconds = growthTime * 60f;
+        if (IOTData.Instance.IsTemperatureOptimal())
+            speed = 1.0f;
+        else
+            speed = 1.0f;
+
+        totalTicksForAllLeaves = GetTicksForGrowStep(PredictLeafCount30Days(GetDaysPassed()), (float)speed);
+
+        //add initial leaves (Nint)
+        if (accumulatedGDD <= 0) accumulatedGDD += initialLeafGDD;
+
+        if (GetDaysPassed() >= 30) return;
+
+        daysPassed += (float)speed * 1f;
+
+        if (IOTData.Instance.IsLightLuxOptimal())
+            foreach (var leafObj in leaves)
+                leafObj.GetComponent<BokChoyLeaf>().UpdateColour(new UnityEngine.Color(0.6521345f, 0.923806f, 0.05016155f, 1f));
+        else
+            foreach (var leafObj in leaves)
+                leafObj.GetComponent<BokChoyLeaf>().UpdateColour(new UnityEngine.Color(0.97f, 0.97f, 0f, 1f));
+
+        if (crownGrowing) calculateBounds();
+
+        //offsetTicks for the delay between transferring plantedTime and starting the script
+        realTick = Mathf.FloorToInt((float)(DateTime.Now - plantedTime).TotalSeconds) - offsetTicks;
+        simulatedTicks += 1;
+
+        // simulatedProgress = Mathf.Clamp01(simulatedTicks * (float)speed / growthDurationSeconds);
+
+        // //only to round it to the same multiply
+        // realProgress = RoundDownToStep(GetGrowthProgress(speed), (float)speed, growthTime);
+        Debug.Log($"Delay {simulatedTicks}. {realTick}: {(DateTime.Now - plantedTime).TotalSeconds}");
+
+        // Calculate progress based on leaf sprouting timeline
+        if (totalTicksForAllLeaves > 0)
+        {
+            realProgress = Mathf.Clamp01((float)realTick / (float)totalTicksForAllLeaves);
+            simulatedProgress = Mathf.Clamp01((float)simulatedTicks / (float)totalTicksForAllLeaves);
+        }
+        else
+        {
+            // no growth possible due to temperature being too low
+            simulatedProgress = 0f;
+            realProgress = 0f;
+        }
+
+
+        if (spawnedCotyledonIndices.Count > 0 && simulatedProgress >= 0.3f)
+            onCotyledonWither();
+
+        Debug.Log($"PROGRESS: {simulatedProgress}, {realProgress}");
+
+        if (simulatedProgress > 0.3f) GetGDD((float)speed, IOTData.Instance.Temperature);
+
+        crownObject.GetComponent<BokChoyPart>().tick(simulatedProgress);
+
+        foreach (var cotyledonObj in cotyledons)
+            cotyledonObj?.GetComponent<BokChoyPart>().tick(simulatedProgress);
+
+        foreach (var leafObj in leaves)
+            leafObj?.GetComponent<BokChoyPart>().tick(simulatedProgress);
+        Debug.Log($"Leaf: {PredictProgressWhenLeafSprouts(currentIteration + 1)}");
+        // if (simulatedTicks >= GetTicksForGrowStep(currentIteration + 1, (float)speed) && currentIteration < PredictLeafCount30Days(GetDaysPassed()))
+        // 19.5 is from 1 / 0.051
+        if (Mathf.FloorToInt(accumulatedGDD) > (currentIteration + 1) / 0.051f && currentIteration < PredictLeafCount30Days(GetDaysPassed()) && simulatedProgress > 0.25f)
+        {
+            GrowStep();
+        }
+        Debug.Log($"{simulatedTicks}. Predict {currentIteration + 1}:{GetTicksForGrowStep(currentIteration + 1, (float)speed)}, {currentIteration + 2}:{GetTicksForGrowStep(currentIteration + 2, (float)speed)}, {currentIteration + 3}:{GetTicksForGrowStep(currentIteration + 3, (float)speed)}, {currentIteration + 4}:{GetTicksForGrowStep(currentIteration + 4, (float)speed)}, GDD: {PredictLeafCount30Days(GetDaysPassed())}");
+
+        //triggers when simulatedProgress is not the same as realProgress, happends when not loaded/tabbed out & when first time running, checking for prior growth
+        if (simulatedProgress != realProgress || simulatedProgress <= 1)
+        {
+            for (int i = currentIteration; i < PredictLeafCount30Days(GetDaysPassed()); i++)
+            {
+                if (GetTicksForGrowStep(i, (float)speed) < realTick && GetTicksForGrowStep(i, (float)speed) >= simulatedTicks)
+                {
+                    Debug.Log($"Missed tick(s): {simulatedTicks}, {realTick}, {GetTicksForGrowStep(i, (float)speed)}");
+                    currentIteration++;
+                    axiom = ApplyRules(axiom);
+                    InterpretAndInstantiate(axiom);
+                }
+            }
+            FixSimulatedTick(realProgress, (float)speed, totalTicksForAllLeaves);
+        }
+    }
+
+    void FixSimulatedTick(float realTimeProgress, float speed, int totalTicksForAllLeaves)
+    {
+        if (totalTicksForAllLeaves > 0)
+        {
+            simulatedTicks = Mathf.FloorToInt(realTimeProgress * totalTicksForAllLeaves / speed);
+        }
+
+        float newDaysPassed = Mathf.FloorToInt((float)(DateTime.Now - IOTData.Instance.PlantedTime).TotalSeconds);
+
+        if (newDaysPassed >= 30)
+            newDaysPassed = 30;
+
+        float averageDailyGDD = (accumulatedGDD - initialLeafGDD) / daysPassed;
+        if (averageDailyGDD > 0)
+            accumulatedGDD += averageDailyGDD * (newDaysPassed - daysPassed);
+        else
+        {
+            float dailyGDD = Mathf.Max(0f, (IOTData.Instance.Temperature - baseTemperature) * speed);
+            accumulatedGDD += dailyGDD * (newDaysPassed - daysPassed);
+        }
+
+        daysPassed = newDaysPassed;
+    }
+
+    public int GetDaysPassed()
+    {
+        return Mathf.FloorToInt(daysPassed);
+    }
+
+    public int GetTicksForGrowStep(int iteration, float speed)
+    {
+        float deltaT = Mathf.Max(0f, IOTData.Instance.Temperature - baseTemperature);
+        if (deltaT <= 0) return -1;
+
+        float GDD = (iteration - 3.5f) / 0.051f;
+        float timeNeeded = GDD / deltaT;
+
+        //Growing Degree Days (GDD)
+        // float timeInTicks = timeNeeded * 24f * 60f * 60f;
+        float timeInTicks = timeNeeded; //still in day
+
+        return Mathf.FloorToInt(timeInTicks / speed);
+    }
+    float accumulatedGDD = 0F;
+    public float GetGDD(float speed = 0f, float temperature = 0f)
+    {
+        if (temperature > 0 && speed != 0f)
+        {
+            float dailyGDD = Mathf.Max(0f, (temperature - baseTemperature) * speed);
+            accumulatedGDD += dailyGDD;
+        }
+        Debug.Log($"Current GDD: {accumulatedGDD}");
+        return accumulatedGDD;
+    }
+
+    // public float PredictGDD30Days(int currentDaysPassed)
+    // {
+    //     if (currentDaysPassed <= 0) return 0f;
+
+    //     float averageDailyGDD = (accumulatedGDD - initialLeafGDD) / currentDaysPassed;
+
+    //     float remainingDays = 30f - currentDaysPassed;
+    //     float projectedGDD;
+    //     if (remainingDays <= 0)
+    //         projectedGDD = 0;
+    //     else
+    //         projectedGDD = averageDailyGDD * remainingDays;
+
+    //     return accumulatedGDD + projectedGDD;
+    // }
+
+    public float PredictGDD30Days(int currentDaysPassed)
+    {
+        if (currentDaysPassed >= 30)
+            return accumulatedGDD;
+        
+        if (currentDaysPassed <= 0)
+        {
+            float currentDailyGDD = Mathf.Max(0f, IOTData.Instance.Temperature - baseTemperature);
+            return initialLeafGDD + (currentDailyGDD * 30f);
+        }
+        
+        float remainingDays = 30f - currentDaysPassed;
+        
+        float accumulatedWithoutInitial = Mathf.Max(0f, accumulatedGDD - initialLeafGDD);
+        float averageDailyGDD;
+        
+        if (accumulatedWithoutInitial > 0f && currentDaysPassed > 0)
+        {
+            averageDailyGDD = accumulatedWithoutInitial / currentDaysPassed;
+        }
+        else
+        {
+            averageDailyGDD = Mathf.Max(0f, IOTData.Instance.Temperature - baseTemperature);
+        }
+        
+        float projectedGDD = averageDailyGDD * remainingDays;
+        
+        return accumulatedGDD + projectedGDD;
+    }
+
+    public int PredictLeafCount30Days(int currentDaysPassed)
+    {
+        float predicted30DayGDD = PredictGDD30Days(currentDaysPassed);
+
+        // 3.5 is Ninitial (initial leaves when measuring), from Cho & Son (2007)
+        float predictedLeaves = predicted30DayGDD * 0.051f;
+
+        return Mathf.FloorToInt(predictedLeaves);
+    }
+
+    public int GetTicksForLeafIteration(int leafIteration)
+    {
+        float deltaT = Mathf.Max(0f, IOTData.Instance.Temperature - baseTemperature);
+        if (deltaT <= 0) return -1;
+        
+        float requiredGDD = (leafIteration - 3.5f) / 0.051f;
+        
+        float daysNeeded = requiredGDD / deltaT;
+        
+        return Mathf.FloorToInt(daysNeeded * (float)speed);
+    }
+
+    public float PredictProgressWhenLeafSprouts(int leafNumber)
+    {
+        if (leafNumber <= 0) return 0f;
+        
+        // Initial leaves (1-4) appear together after delay
+        if (leafNumber <= 4)
+        {
+            return 0.25f; // Matches your simulatedProgress > 0.25f condition
+        }
+        
+        // For subsequent leaves, match your exact sprouting condition:
+        // if (Mathf.FloorToInt(accumulatedGDD) > 19.6f * (currentIteration + 1))
+        float requiredGDD = 19.6f * leafNumber;
+        
+        // Calculate when this GDD will be reached
+        float deltaT = IOTData.Instance.Temperature - baseTemperature;
+        if (deltaT <= 0) return -1f;
+        
+        float daysToReachGDD = requiredGDD / deltaT;
+        Debug.Log($"Days: {daysToReachGDD}, {leafNumber}, {deltaT}, {IOTData.Instance.Temperature}");  
+        // Convert to progress based on 30-day timeline
+        float progressFromGDD = Mathf.Clamp01(daysToReachGDD / 30f);
+        
+        // Ensure it's at least after the delay period
+        return Mathf.Max(0.25f, progressFromGDD);
+    }
+
+    // public float GetTicksProgressPrediction(int iteration, float speed)
+    // {
+    //     float result;
+
+    //     return result;
+    // }
+
+    // public int PredictTotalLeafAmount()
+    // {
+    //     int result;
+
+    //     return result;
+    // }
+
+    public void onCotyledonWither()
+    {
+        for (int i = spawnedCotyledonIndices.Count - 1; i >= 0; i--)
+        {
+            int num = spawnedCotyledonIndices[i];
+            if (num < cotyledons.Count && cotyledons[num] != null)
+            {
+                cotyledons[num].GetComponent<BokChoyCotyledon>().destroy();
+                spawnedCotyledonIndices.RemoveAt(i);
+                cotyledons.RemoveAt(num);
+
+                axiom = axiom.Replace("T", "").Replace(" ", " ").Trim();
+            }
+        }
+    }
+
+    public void SproutInitialLeaves()
+    {
+        for (int i = currentIteration; i < 4; i++)
+        {
+            currentIteration++;
+            axiom = ApplyRules(axiom);
+            InterpretAndInstantiate(axiom);
+        }
+    }
+}

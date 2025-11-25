@@ -1,0 +1,4 @@
+repository "Digital Twin Plant Factory/Digital Twin Plant Factory@20067008990023@cloud"
+  path "/"
+    br "/main"
+    co "/main"
